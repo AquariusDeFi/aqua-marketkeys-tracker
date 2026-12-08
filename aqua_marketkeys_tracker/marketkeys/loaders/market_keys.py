@@ -33,7 +33,7 @@ class MarketKeyLoader:
         try:
             return self.parser.parse_account_info(account_info)
         except MarketKeyParsingError:
-            logger.warning('Account info skipped.', exc_info=sys.exc_info())
+            logger.warning('Account %s skipped.', account_id, exc_info=sys.exc_info())
         except IntegrityError:
             # Market key accounts are permissionless input: one account that ends up
             # conflicting with an existing Asset row must not abort discovery for

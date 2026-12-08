@@ -111,10 +111,16 @@ class OneAccountDoesNotStopDiscoveryTestCase(TestCase):
         never_modified = classic_market(MARKET_KEY_2, StellarAsset('ETH', CLASSIC_ISSUER))
         never_modified['last_modified_time'] = None
 
-        registry_sync = self.run_discovery([first, never_modified, last])
+        with self.assertLogs(LOADER, level='WARNING') as logs:
+            registry_sync = self.run_discovery([first, never_modified, last])
 
         self.assert_good_keys_saved_and_active()
         registry_sync.assert_called_once_with()
+        self.assertEqual(
+            [record.levelname for record in logs.records if MARKET_KEY_2 in record.getMessage()],
+            ['WARNING'],
+        )
+        self.assertFalse(Asset.objects.filter(code='ETH').exists())
 
     def test_soft_time_limit_still_stops_the_run(self):
         first, last = self.good_accounts()
