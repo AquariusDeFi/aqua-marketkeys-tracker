@@ -267,11 +267,15 @@ class MarketKeyParser:
 
         account_id = account_info['account_id']
         last_modified_time = account_info['last_modified_time']
+        # locked_at is required and decides which key of a pair becomes active. Horizon gives
+        # no time for an account last modified before the history it keeps.
+        if not last_modified_time:
+            raise MarketKeyParsingError('Account has no last modified time.')
         asset1, asset2 = self.parse_market_assets(account_info)
 
         return MarketKey(
             account_id=account_id,
             asset1=asset1,
             asset2=asset2,
-            locked_at=date_parse(last_modified_time) if last_modified_time else None,
+            locked_at=date_parse(last_modified_time),
         )
