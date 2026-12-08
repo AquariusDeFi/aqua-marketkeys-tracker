@@ -106,6 +106,16 @@ class OneAccountDoesNotStopDiscoveryTestCase(TestCase):
         self.assertIn(MARKET_KEY_2, logs.records[0].getMessage())
         self.assertIsNotNone(logs.records[0].exc_info)
 
+    def test_account_without_last_modified_time_is_skipped(self):
+        first, last = self.good_accounts()
+        never_modified = classic_market(MARKET_KEY_2, StellarAsset('ETH', CLASSIC_ISSUER))
+        never_modified['last_modified_time'] = None
+
+        registry_sync = self.run_discovery([first, never_modified, last])
+
+        self.assert_good_keys_saved_and_active()
+        registry_sync.assert_called_once_with()
+
     def test_soft_time_limit_still_stops_the_run(self):
         first, last = self.good_accounts()
 
