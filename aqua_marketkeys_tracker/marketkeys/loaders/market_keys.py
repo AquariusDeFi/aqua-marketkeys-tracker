@@ -5,6 +5,7 @@ from typing import List, Optional
 from django.conf import settings
 from django.db import IntegrityError
 
+from celery.exceptions import SoftTimeLimitExceeded
 from stellar_sdk import Server
 
 from aqua_marketkeys_tracker.marketkeys.exceptions import MarketKeyParsingError
@@ -39,6 +40,11 @@ class MarketKeyLoader:
             # every other market key (the exception would escape load_market_keys
             # and fail the whole task on every beat run).
             logger.error('Account info skipped on asset conflict.', exc_info=sys.exc_info())
+        except SoftTimeLimitExceeded:
+            # A subclass of Exception: the task must still stop at its time limit.
+            raise
+        except Exception:  # noqa: B902
+            logger.exception('Account %s skipped: unexpected error while parsing it.', account_id)
 
     def activate_market_keys(self, market_keys: List[MarketKey]):
         exists_market_pairs = set()

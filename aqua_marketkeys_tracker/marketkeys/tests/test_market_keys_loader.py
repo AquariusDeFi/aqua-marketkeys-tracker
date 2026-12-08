@@ -2,17 +2,24 @@ from unittest.mock import Mock, patch
 
 from django.test import TestCase
 
+from celery.exceptions import SoftTimeLimitExceeded
+from stellar_sdk import Asset as StellarAsset
+from stellar_sdk import StrKey
 from stellar_sdk import xdr as stellar_xdr
 
 from aqua_marketkeys_tracker.marketkeys.loaders.market_keys import MarketKeyLoader
 from aqua_marketkeys_tracker.marketkeys.models import Asset, MarketKey
 from aqua_marketkeys_tracker.marketkeys.parser import MarketKeyParser
+from aqua_marketkeys_tracker.marketkeys.tasks import task_update_market_keys
 from aqua_marketkeys_tracker.marketkeys.tests.test_parser import (
+    CLASSIC_ISSUER,
     MARKER_KEY,
     MARKET_KEY_1,
     MARKET_KEY_2,
     SOROBAN_CONTRACT_2,
     SOROBAN_CONTRACT_3,
+    classic_asset,
+    classic_market,
     soroban_market,
 )
 
@@ -59,3 +66,51 @@ class TokenNameDecodingTestCase(TestCase):
             set(Asset.objects.filter(is_sac=False).values_list('contract_id', flat=True)),
             {SOROBAN_CONTRACT_2, SOROBAN_CONTRACT_3},
         )
+
+
+MARKET_KEY_3 = StrKey.encode_ed25519_public_key(bytes.fromhex('11' * 32))
+LOADER = 'aqua_marketkeys_tracker.marketkeys.loaders.market_keys'
+
+
+class OneAccountDoesNotStopDiscoveryTestCase(TestCase):
+    def run_discovery(self, accounts):
+        with patch(f'{LOADER}.load_all_records', return_value=iter(accounts)), patch(
+            'aqua_marketkeys_tracker.marketkeys.tasks.task_sync_asset_registry.delay',
+        ) as registry_sync:
+            task_update_market_keys()
+        return registry_sync
+
+    def good_accounts(self):
+        return (
+            classic_market(MARKET_KEY_1, classic_asset()),
+            classic_market(MARKET_KEY_3, StellarAsset('BTC', CLASSIC_ISSUER)),
+        )
+
+    def assert_good_keys_saved_and_active(self):
+        self.assertEqual(
+            dict(MarketKey.objects.values_list('account_id', 'is_active')),
+            {MARKET_KEY_1: True, MARKET_KEY_3: True},
+        )
+
+    def test_unexpected_parsing_error_skips_only_that_account(self):
+        first, last = self.good_accounts()
+        malformed = classic_market(MARKET_KEY_2, classic_asset())
+        del malformed['balances'][1]['asset_issuer']
+
+        with self.assertLogs(LOADER, level='ERROR') as logs:
+            registry_sync = self.run_discovery([first, malformed, last])
+
+        self.assert_good_keys_saved_and_active()
+        registry_sync.assert_called_once_with()
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn(MARKET_KEY_2, logs.records[0].getMessage())
+        self.assertIsNotNone(logs.records[0].exc_info)
+
+    def test_soft_time_limit_still_stops_the_run(self):
+        first, last = self.good_accounts()
+
+        with patch.object(MarketKeyParser, 'parse_account_info', side_effect=SoftTimeLimitExceeded()):
+            with self.assertRaises(SoftTimeLimitExceeded):
+                self.run_discovery([first, last])
+
+        self.assertFalse(MarketKey.objects.exists())
