@@ -82,7 +82,10 @@ def _get_token_name(contract_id: str) -> str:
     if sc_val.type != stellar_xdr.SCValType.SCV_STRING:
         return ''
 
-    return sc_val.str.sc_string.decode('utf-8')
+    # An SCString is raw bytes and need not be valid UTF-8. A SAC name is always
+    # ASCII, so replacing undecodable bytes cannot make a non-SAC look like one
+    # (and the contract id round trip below rejects it anyway).
+    return sc_val.str.sc_string.decode('utf-8', errors='replace')
 
 
 def resolve_classic_asset(contract_id: str) -> Optional[StellarAsset]:
