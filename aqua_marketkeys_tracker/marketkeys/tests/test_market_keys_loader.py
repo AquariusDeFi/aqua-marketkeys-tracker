@@ -1,7 +1,9 @@
 from unittest.mock import Mock, patch
 
+from django.db import connection
 from django.test import TestCase
 
+import psycopg2
 from celery.exceptions import SoftTimeLimitExceeded
 from stellar_sdk import Asset as StellarAsset
 from stellar_sdk import StrKey
@@ -10,7 +12,7 @@ from stellar_sdk import xdr as stellar_xdr
 from aqua_marketkeys_tracker.marketkeys.loaders.market_keys import MarketKeyLoader
 from aqua_marketkeys_tracker.marketkeys.models import Asset, MarketKey
 from aqua_marketkeys_tracker.marketkeys.parser import MarketKeyParser
-from aqua_marketkeys_tracker.marketkeys.tasks import task_update_market_keys
+from aqua_marketkeys_tracker.marketkeys.tasks import UPDATE_MARKET_KEYS_LOCK_ID, task_update_market_keys
 from aqua_marketkeys_tracker.marketkeys.tests.test_parser import (
     CLASSIC_ISSUER,
     MARKER_KEY,
@@ -18,6 +20,7 @@ from aqua_marketkeys_tracker.marketkeys.tests.test_parser import (
     MARKET_KEY_2,
     SOROBAN_CONTRACT_2,
     SOROBAN_CONTRACT_3,
+    account_info,
     classic_asset,
     classic_market,
     soroban_market,
@@ -130,3 +133,92 @@ class OneAccountDoesNotStopDiscoveryTestCase(TestCase):
                 self.run_discovery([first, last])
 
         self.assertFalse(MarketKey.objects.exists())
+
+
+class RejectedAccountAssetsTestCase(TestCase):
+    def test_valid_account_after_a_rejected_one_that_shares_an_asset(self):
+        # Both trustline assets are resolved before the time is parsed, so this
+        # account is rejected after it has created them.
+        rejected = account_info(
+            MARKET_KEY_1,
+            balances=[
+                {'asset_type': 'native'},
+                {'asset_type': 'credit_alphanum4', 'asset_code': 'AQUA', 'asset_issuer': CLASSIC_ISSUER},
+                {'asset_type': 'credit_alphanum4', 'asset_code': 'BTC', 'asset_issuer': CLASSIC_ISSUER},
+            ],
+        )
+        rejected['last_modified_time'] = 'not a time'
+        valid = classic_market(MARKET_KEY_2, classic_asset())
+        parser = MarketKeyParser(MARKER_KEY, NotImplemented)
+
+        with patch(f'{LOADER}.load_all_records', return_value=iter([rejected, valid])), self.assertLogs(
+            LOADER, level='ERROR',
+        ):
+            MarketKeyLoader(MARKER_KEY, parser).load_market_keys()
+
+        market_key = MarketKey.objects.get()
+        self.assertEqual(market_key.account_id, MARKET_KEY_2)
+        self.assertTrue(market_key.is_active)
+        self.assertTrue(parser.created_new_assets)
+        self.assertEqual(
+            set(Asset.objects.values_list('pk', flat=True)),
+            {market_key.asset1_id, market_key.asset2_id},
+        )
+        self.assertFalse(Asset.objects.filter(code='BTC').exists())
+        self.assertTrue(Asset.objects.filter(pk=market_key.asset1_id).exists())
+        self.assertTrue(Asset.objects.filter(pk=market_key.asset2_id).exists())
+
+
+class UpdateMarketKeysLockTestCase(TestCase):
+    """Only one market key update runs at a time."""
+
+    def setUp(self):
+        db = connection.settings_dict
+        self.other_session = psycopg2.connect(
+            dbname=db['NAME'], user=db['USER'], password=db['PASSWORD'], host=db['HOST'], port=db['PORT'],
+        )
+        self.other_session.autocommit = True
+        self.addCleanup(self.other_session.close)
+
+    def other_session_lock(self, function: str) -> bool:
+        with self.other_session.cursor() as cursor:
+            cursor.execute(f'SELECT {function}(%s)', [UPDATE_MARKET_KEYS_LOCK_ID])
+            return cursor.fetchone()[0]
+
+    def run_task(self, loader_class):
+        with patch('aqua_marketkeys_tracker.marketkeys.tasks.MarketKeyLoader', loader_class), patch(
+            'aqua_marketkeys_tracker.marketkeys.tasks.task_sync_asset_registry.delay',
+        ):
+            task_update_market_keys()
+
+    def test_run_is_skipped_while_another_run_holds_the_lock(self):
+        self.assertTrue(self.other_session_lock('pg_try_advisory_lock'))
+        loader_class = Mock()
+
+        with self.assertLogs('aqua_marketkeys_tracker.marketkeys.tasks', level='INFO'):
+            self.run_task(loader_class)
+
+        loader_class.assert_not_called()
+
+    def test_run_loads_after_the_other_run_releases_the_lock(self):
+        self.assertTrue(self.other_session_lock('pg_try_advisory_lock'))
+        self.assertTrue(self.other_session_lock('pg_advisory_unlock'))
+        loader_class = Mock()
+
+        self.run_task(loader_class)
+
+        loader_class.return_value.load_market_keys.assert_called_once_with()
+        # The finished run released the lock.
+        self.assertTrue(self.other_session_lock('pg_try_advisory_lock'))
+        self.assertTrue(self.other_session_lock('pg_advisory_unlock'))
+
+    def test_lock_is_released_when_the_run_fails(self):
+        loader_class = Mock()
+        loader_class.return_value.load_market_keys.side_effect = RuntimeError('horizon unavailable')
+
+        with self.assertRaises(RuntimeError):
+            self.run_task(loader_class)
+
+        loader_class.return_value.load_market_keys.assert_called_once_with()
+        self.assertTrue(self.other_session_lock('pg_try_advisory_lock'))
+        self.assertTrue(self.other_session_lock('pg_advisory_unlock'))
