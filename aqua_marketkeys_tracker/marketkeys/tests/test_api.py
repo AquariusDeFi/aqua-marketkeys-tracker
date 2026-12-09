@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from django.conf import settings
 from django.test import TestCase
@@ -123,3 +124,15 @@ class RetrievePairWithTwoActiveKeysTestCase(ApiTestCase):
 
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.json(), {'detail': 'No MarketKey matches the given query.'})
+
+
+class VotingBoostTestCase(ApiTestCase):
+    def test_boost_sum_of_ten_is_serialized(self):
+        Asset.objects.filter(pk=self.native.pk).update(voting_boost=Decimal('9.9999'))
+        Asset.objects.filter(pk=self.aqua.pk).update(voting_boost=Decimal('0.0001'))
+        self.create_market_key(MARKET_KEY_1, datetime(2026, 7, 1, tzinfo=timezone.utc))
+
+        response = self.client.get('/api/market-keys/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([key['voting_boost'] for key in response.json()['results']], ['10.0000'])
