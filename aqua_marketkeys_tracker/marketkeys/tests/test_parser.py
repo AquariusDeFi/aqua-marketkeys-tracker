@@ -319,3 +319,56 @@ class SacInTokenDataEntryTestCase(TestCase):
             self.parser.parse_account_info(soroban_market(MARKET_KEY_1, SOROBAN_CONTRACT))
 
         resolve_mock.assert_not_called()
+
+
+class RejectedAccountLeavesNoAssetsTestCase(TestCase):
+    """Assets resolved for an account that is then rejected are not stored."""
+
+    def setUp(self):
+        self.parser = MarketKeyParser(MARKER_KEY, NotImplemented)
+
+    def trustline_and_token_market(self, contract_id: str) -> dict:
+        payload = classic_market(MARKET_KEY_1, classic_asset())
+        payload['data'] = soroban_market(MARKET_KEY_1, contract_id)['data']
+        return payload
+
+    def assert_rejected_without_new_assets(self, payload: dict):
+        assets_before = Asset.objects.count()
+
+        with self.assertRaises(MarketKeyParsingError):
+            self.parser.parse_account_info(payload)
+
+        self.assertEqual(Asset.objects.count(), assets_before)
+        self.assertFalse(self.parser.created_new_assets)
+        self.assertEqual(self.parser.assets_cache, {})
+
+    def test_unresolvable_token_after_a_new_trustline_asset(self):
+        with patch(
+            'aqua_marketkeys_tracker.marketkeys.parser.resolve_classic_asset',
+            side_effect=TokenResolveError('rpc down'),
+        ):
+            self.assert_rejected_without_new_assets(self.trustline_and_token_market(SOROBAN_CONTRACT))
+
+    def test_pair_of_one_asset_twice(self):
+        with patch(
+            'aqua_marketkeys_tracker.marketkeys.parser.resolve_classic_asset',
+            return_value=classic_asset(),
+        ):
+            self.assert_rejected_without_new_assets(self.trustline_and_token_market(sac_of_classic()))
+
+    def test_accepted_account_after_a_rejected_one_keeps_its_assets(self):
+        with patch(
+            'aqua_marketkeys_tracker.marketkeys.parser.resolve_classic_asset',
+            side_effect=TokenResolveError('rpc down'),
+        ):
+            with self.assertRaises(MarketKeyParsingError):
+                self.parser.parse_account_info(self.trustline_and_token_market(SOROBAN_CONTRACT))
+
+        market_key = self.parser.parse_account_info(classic_market(MARKET_KEY_2, classic_asset()))
+
+        self.assertTrue(self.parser.created_new_assets)
+        self.assertEqual(
+            set(Asset.objects.values_list('contract_id', flat=True)),
+            {market_key.asset1.contract_id, market_key.asset2.contract_id},
+        )
+        self.assertIn(sac_of_classic(), self.parser.assets_cache)
