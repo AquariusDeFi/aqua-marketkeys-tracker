@@ -378,6 +378,30 @@ class RejectedAccountLeavesNoAssetsTestCase(TestCase):
         )
         self.assertIn(sac_of_classic(), self.parser.assets_cache)
 
+    def test_rejected_account_does_not_change_an_adopted_row(self):
+        squatted = Asset.objects.create(code='', issuer='', contract_id=sac_of_classic(), is_sac=False)
+
+        with patch(
+            'aqua_marketkeys_tracker.marketkeys.parser.resolve_classic_asset',
+            side_effect=TokenResolveError('rpc down'),
+        ):
+            with self.assertRaises(MarketKeyParsingError):
+                self.parser.parse_account_info(self.trustline_and_token_market(SOROBAN_CONTRACT))
+
+        squatted.refresh_from_db()
+        self.assertFalse(squatted.is_sac)
+        self.assertEqual(squatted.code, '')
+        self.assertEqual(squatted.issuer, '')
+
+        market_key = self.parser.parse_account_info(classic_market(MARKET_KEY_2, classic_asset()))
+
+        adopted = Asset.objects.get(contract_id=sac_of_classic())
+        self.assertEqual(adopted.pk, squatted.pk)
+        self.assertTrue(adopted.is_sac)
+        self.assertEqual(adopted.code, CLASSIC_CODE)
+        self.assertEqual(adopted.issuer, CLASSIC_ISSUER)
+        self.assertIn(squatted.pk, (market_key.asset1_id, market_key.asset2_id))
+
 
 class ContractTextInErrorMessagesTestCase(TestCase):
     """Text taken from an account or a token contract is escaped in error messages."""
