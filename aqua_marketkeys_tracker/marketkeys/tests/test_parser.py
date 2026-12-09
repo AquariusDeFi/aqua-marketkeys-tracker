@@ -1,5 +1,5 @@
 import base64
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.conf import settings
 from django.test import TestCase
@@ -10,7 +10,12 @@ from stellar_sdk import StrKey
 from aqua_marketkeys_tracker.marketkeys.exceptions import MarketKeyParsingError
 from aqua_marketkeys_tracker.marketkeys.models import Asset
 from aqua_marketkeys_tracker.marketkeys.parser import MarketKeyParser
-from aqua_marketkeys_tracker.utils.stellar.soroban import TokenResolveError
+from aqua_marketkeys_tracker.utils.stellar.soroban import (
+    ContractDecodeError,
+    TokenResolveError,
+    decode_data_entry_contract,
+    resolve_classic_asset,
+)
 
 
 MARKER_KEY = 'GA2UB7VXXXUSEAQUAXXXAQUARIUSVOTINGWALLETXXXPOWEREDBYAQUA'
@@ -372,3 +377,27 @@ class RejectedAccountLeavesNoAssetsTestCase(TestCase):
             {market_key.asset1.contract_id, market_key.asset2.contract_id},
         )
         self.assertIn(sac_of_classic(), self.parser.assets_cache)
+
+
+class ContractTextInErrorMessagesTestCase(TestCase):
+    """Text taken from an account or a token contract is escaped in error messages."""
+
+    def test_data_entry_value_with_a_newline(self):
+        value = base64.b64encode(f'{SOROBAN_CONTRACT}\nsecond line'.encode()).decode()
+
+        with self.assertRaises(ContractDecodeError) as raised:
+            decode_data_entry_contract(value)
+
+        self.assertNotIn('\n', str(raised.exception))
+        self.assertIn('second line', str(raised.exception))
+
+    def test_simulation_error_with_a_newline(self):
+        rpc_server = Mock()
+        rpc_server.simulate_transaction.return_value = Mock(error='HostError\nsecond line', results=[])
+
+        with patch('aqua_marketkeys_tracker.utils.stellar.soroban.get_rpc_server', return_value=rpc_server):
+            with self.assertRaises(TokenResolveError) as raised:
+                resolve_classic_asset(SOROBAN_CONTRACT)
+
+        self.assertNotIn('\n', str(raised.exception))
+        self.assertIn('second line', str(raised.exception))
