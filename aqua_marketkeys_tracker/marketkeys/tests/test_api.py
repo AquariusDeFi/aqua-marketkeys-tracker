@@ -10,6 +10,7 @@ from aqua_marketkeys_tracker.marketkeys.tests.test_parser import (
     CLASSIC_CODE,
     CLASSIC_ISSUER,
     MARKET_KEY_1,
+    MARKET_KEY_2,
     classic_asset,
 )
 
@@ -93,3 +94,32 @@ class OtherParametersWithNulTestCase(ApiTestCase):
         response = self.client.get('/api/market-keys/?page=%00')
 
         self.assertEqual(response.status_code, 404)
+
+
+class RetrievePairWithTwoActiveKeysTestCase(ApiTestCase):
+    url = f'/api/market-keys/native-{CLASSIC_CODE}:{CLASSIC_ISSUER}/'
+
+    def test_earlier_locked_key_is_returned(self):
+        self.create_market_key(MARKET_KEY_1, datetime(2026, 7, 2, tzinfo=timezone.utc))
+        self.create_market_key(MARKET_KEY_2, datetime(2026, 7, 1, tzinfo=timezone.utc))
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['account_id'], MARKET_KEY_2)
+
+    def test_lowest_id_is_returned_for_the_same_lock_time(self):
+        locked_at = datetime(2026, 7, 1, tzinfo=timezone.utc)
+        first = self.create_market_key(MARKET_KEY_2, locked_at)
+        self.create_market_key(MARKET_KEY_1, locked_at)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['id'], first.id)
+
+    def test_pair_without_active_key_is_not_found(self):
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {'detail': 'No MarketKey matches the given query.'})

@@ -1,7 +1,6 @@
 from typing import Optional
 
 from django.http import Http404
-from django.shortcuts import get_object_or_404
 
 from rest_framework.generics import GenericAPIView
 from rest_framework.mixins import ListModelMixin, RetrieveModelMixin
@@ -32,9 +31,12 @@ class RetrieveMarketKeyView(RetrieveModelMixin, BaseMarketKeyView):
         if contract_id1 == contract_id2:
             raise Http404('Assets in pair must be different.')
 
-        obj = get_object_or_404(
-            self.filter_queryset(self.get_queryset()).filter_for_contract_pair(contract_id1, contract_id2),
-        )
+        # A pair is expected to have one active key; if there are more, the earliest locked one is returned.
+        obj = self.filter_queryset(self.get_queryset()).filter_for_contract_pair(
+            contract_id1, contract_id2,
+        ).order_by('locked_at', 'id').first()
+        if obj is None:
+            raise Http404('No MarketKey matches the given query.')
 
         # May raise a permission denied
         self.check_object_permissions(self.request, obj)
