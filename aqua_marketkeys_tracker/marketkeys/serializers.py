@@ -19,7 +19,7 @@ class MarketKeySerializer(serializers.ModelSerializer):
     asset1_is_sac = serializers.BooleanField(source='asset1.is_sac')
     asset2_is_sac = serializers.BooleanField(source='asset2.is_sac')
 
-    voting_boost = serializers.DecimalField(max_digits=5, decimal_places=4)
+    voting_boost = serializers.DecimalField(max_digits=6, decimal_places=4)
     whitelisted_for_rewards = serializers.SerializerMethodField()
     asset1_in_asset_registry = serializers.BooleanField(source='asset1.in_asset_registry')
     asset2_in_asset_registry = serializers.BooleanField(source='asset2.in_asset_registry')

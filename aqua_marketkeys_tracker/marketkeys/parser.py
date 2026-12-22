@@ -1,6 +1,7 @@
 import re
 
 from django.conf import settings
+from django.db import transaction
 
 from dateutil.parser import parse as date_parse
 from stellar_sdk import Asset as StellarAsset
@@ -263,6 +264,18 @@ class MarketKeyParser:
         return asset1, asset2
 
     def parse_account_info(self, account_info: dict) -> MarketKey:
+        assets_cache = dict(self.assets_cache)
+        created_new_assets = self.created_new_assets
+        try:
+            with transaction.atomic():
+                return self._parse_account_info(account_info)
+        except Exception:  # noqa: B902
+            # Rows created for a rejected account are rolled back, so the parser forgets them too.
+            self.assets_cache = assets_cache
+            self.created_new_assets = created_new_assets
+            raise
+
+    def _parse_account_info(self, account_info: dict) -> MarketKey:
         self.verify_signers(account_info)
 
         account_id = account_info['account_id']

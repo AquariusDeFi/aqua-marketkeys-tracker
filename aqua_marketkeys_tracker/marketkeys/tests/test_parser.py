@@ -1,5 +1,5 @@
 import base64
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.conf import settings
 from django.test import TestCase
@@ -10,7 +10,12 @@ from stellar_sdk import StrKey
 from aqua_marketkeys_tracker.marketkeys.exceptions import MarketKeyParsingError
 from aqua_marketkeys_tracker.marketkeys.models import Asset
 from aqua_marketkeys_tracker.marketkeys.parser import MarketKeyParser
-from aqua_marketkeys_tracker.utils.stellar.soroban import TokenResolveError
+from aqua_marketkeys_tracker.utils.stellar.soroban import (
+    ContractDecodeError,
+    TokenResolveError,
+    decode_data_entry_contract,
+    resolve_classic_asset,
+)
 
 
 MARKER_KEY = 'GA2UB7VXXXUSEAQUAXXXAQUARIUSVOTINGWALLETXXXPOWEREDBYAQUA'
@@ -319,3 +324,104 @@ class SacInTokenDataEntryTestCase(TestCase):
             self.parser.parse_account_info(soroban_market(MARKET_KEY_1, SOROBAN_CONTRACT))
 
         resolve_mock.assert_not_called()
+
+
+class RejectedAccountLeavesNoAssetsTestCase(TestCase):
+    """Assets resolved for an account that is then rejected are not stored."""
+
+    def setUp(self):
+        self.parser = MarketKeyParser(MARKER_KEY, NotImplemented)
+
+    def trustline_and_token_market(self, contract_id: str) -> dict:
+        payload = classic_market(MARKET_KEY_1, classic_asset())
+        payload['data'] = soroban_market(MARKET_KEY_1, contract_id)['data']
+        return payload
+
+    def assert_rejected_without_new_assets(self, payload: dict):
+        assets_before = Asset.objects.count()
+
+        with self.assertRaises(MarketKeyParsingError):
+            self.parser.parse_account_info(payload)
+
+        self.assertEqual(Asset.objects.count(), assets_before)
+        self.assertFalse(self.parser.created_new_assets)
+        self.assertEqual(self.parser.assets_cache, {})
+
+    def test_unresolvable_token_after_a_new_trustline_asset(self):
+        with patch(
+            'aqua_marketkeys_tracker.marketkeys.parser.resolve_classic_asset',
+            side_effect=TokenResolveError('rpc down'),
+        ):
+            self.assert_rejected_without_new_assets(self.trustline_and_token_market(SOROBAN_CONTRACT))
+
+    def test_pair_of_one_asset_twice(self):
+        with patch(
+            'aqua_marketkeys_tracker.marketkeys.parser.resolve_classic_asset',
+            return_value=classic_asset(),
+        ):
+            self.assert_rejected_without_new_assets(self.trustline_and_token_market(sac_of_classic()))
+
+    def test_accepted_account_after_a_rejected_one_keeps_its_assets(self):
+        with patch(
+            'aqua_marketkeys_tracker.marketkeys.parser.resolve_classic_asset',
+            side_effect=TokenResolveError('rpc down'),
+        ):
+            with self.assertRaises(MarketKeyParsingError):
+                self.parser.parse_account_info(self.trustline_and_token_market(SOROBAN_CONTRACT))
+
+        market_key = self.parser.parse_account_info(classic_market(MARKET_KEY_2, classic_asset()))
+
+        self.assertTrue(self.parser.created_new_assets)
+        self.assertEqual(
+            set(Asset.objects.values_list('contract_id', flat=True)),
+            {market_key.asset1.contract_id, market_key.asset2.contract_id},
+        )
+        self.assertIn(sac_of_classic(), self.parser.assets_cache)
+
+    def test_rejected_account_does_not_change_an_adopted_row(self):
+        squatted = Asset.objects.create(code='', issuer='', contract_id=sac_of_classic(), is_sac=False)
+
+        with patch(
+            'aqua_marketkeys_tracker.marketkeys.parser.resolve_classic_asset',
+            side_effect=TokenResolveError('rpc down'),
+        ):
+            with self.assertRaises(MarketKeyParsingError):
+                self.parser.parse_account_info(self.trustline_and_token_market(SOROBAN_CONTRACT))
+
+        squatted.refresh_from_db()
+        self.assertFalse(squatted.is_sac)
+        self.assertEqual(squatted.code, '')
+        self.assertEqual(squatted.issuer, '')
+
+        market_key = self.parser.parse_account_info(classic_market(MARKET_KEY_2, classic_asset()))
+
+        adopted = Asset.objects.get(contract_id=sac_of_classic())
+        self.assertEqual(adopted.pk, squatted.pk)
+        self.assertTrue(adopted.is_sac)
+        self.assertEqual(adopted.code, CLASSIC_CODE)
+        self.assertEqual(adopted.issuer, CLASSIC_ISSUER)
+        self.assertIn(squatted.pk, (market_key.asset1_id, market_key.asset2_id))
+
+
+class ContractTextInErrorMessagesTestCase(TestCase):
+    """Text taken from an account or a token contract is escaped in error messages."""
+
+    def test_data_entry_value_with_a_newline(self):
+        value = base64.b64encode(f'{SOROBAN_CONTRACT}\nsecond line'.encode()).decode()
+
+        with self.assertRaises(ContractDecodeError) as raised:
+            decode_data_entry_contract(value)
+
+        self.assertNotIn('\n', str(raised.exception))
+        self.assertIn('second line', str(raised.exception))
+
+    def test_simulation_error_with_a_newline(self):
+        rpc_server = Mock()
+        rpc_server.simulate_transaction.return_value = Mock(error='HostError\nsecond line', results=[])
+
+        with patch('aqua_marketkeys_tracker.utils.stellar.soroban.get_rpc_server', return_value=rpc_server):
+            with self.assertRaises(TokenResolveError) as raised:
+                resolve_classic_asset(SOROBAN_CONTRACT)
+
+        self.assertNotIn('\n', str(raised.exception))
+        self.assertIn('second line', str(raised.exception))

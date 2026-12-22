@@ -35,7 +35,7 @@ def decode_data_entry_contract(value: str) -> str:
         raise ContractDecodeError(f'Invalid data entry value: {exc}')
 
     if not StrKey.is_valid_contract(contract_id):
-        raise ContractDecodeError(f'Invalid contract id: {contract_id}')
+        raise ContractDecodeError(f'Invalid contract id: {contract_id!r}')
 
     return contract_id
 
@@ -76,7 +76,7 @@ def _get_token_name(contract_id: str) -> str:
         raise TokenResolveError(f'RPC call failed for {contract_id}: {exc}')
 
     if simulated.error or not simulated.results:
-        raise TokenResolveError(f'name() simulation failed for {contract_id}: {simulated.error}')
+        raise TokenResolveError(f'name() simulation failed for {contract_id}: {simulated.error!r}')
 
     sc_val = stellar_xdr.SCVal.from_xdr(simulated.results[0].xdr)
     if sc_val.type != stellar_xdr.SCValType.SCV_STRING:
